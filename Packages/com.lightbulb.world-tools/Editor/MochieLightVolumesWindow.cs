@@ -50,7 +50,7 @@ namespace Lightbulb.WorldTools
             {
                 scroll = view.scrollPosition;
                 EditorGUILayout.LabelField("Mochie Light Volumes in Scene", EditorStyles.boldLabel);
-                EditorGUILayout.LabelField("Edit Standard and Standard Lite materials in the active scene, including inactive objects and skinned renderers.", EditorStyles.wordWrappedLabel);
+                EditorGUILayout.LabelField("Edit Standard, Standard Lite and compatible Standard Mobile materials in the active scene, including inactive objects and skinned renderers.", EditorStyles.wordWrappedLabel);
                 EditorGUILayout.Space();
                 EditorGUILayout.HelpBox("Changes are saved to shared material assets and affect every scene or prefab using them. Normal Unity Undo is available.", MessageType.Info);
                 using (new EditorGUI.DisabledScope(!SceneMaterials.IsLightingIdle))
@@ -61,7 +61,7 @@ namespace Lightbulb.WorldTools
                         EditorGUILayout.LabelField($"{sceneName}: {materials.Length} matching materials", EditorStyles.boldLabel);
                         if (skippedWarning != null) EditorGUILayout.HelpBox(skippedWarning, MessageType.Warning);
                         if (materials.Length == 0 && skippedWarning == null)
-                            EditorGUILayout.HelpBox("No Mochie/Standard or Mochie/Standard Lite materials are assigned to this scene.", MessageType.Info);
+                            EditorGUILayout.HelpBox("No supported Mochie Standard materials are assigned to this scene.", MessageType.Info);
                         showMaterials = EditorGUILayout.Foldout(showMaterials, "Materials", true);
                         if (showMaterials)
                             using (new EditorGUI.DisabledScope(true))

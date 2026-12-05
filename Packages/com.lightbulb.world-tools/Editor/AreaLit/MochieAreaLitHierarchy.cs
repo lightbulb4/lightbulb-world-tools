@@ -20,6 +20,12 @@ namespace Lightbulb.AreaLitOcclusion
 
         internal const string ToggleProperty = "_AreaLitToggle";
         internal const string Keyword = "_AREALIT_ON";
+        private const string OpaqueLightsOff = "_OPAQUELIGHTS_OFF";
+
+        internal static bool IsMochieShader(Shader shader) => shader != null &&
+            (shader.name.StartsWith("Mochie/", StringComparison.Ordinal) ||
+             shader.name.StartsWith("Hidden/Mochie/", StringComparison.Ordinal));
+
         private const string UndoName = "Configure Mochie AreaLit";
 
         internal static bool IsHierarchyRoot(GameObject root) =>
@@ -30,7 +36,7 @@ namespace Lightbulb.AreaLitOcclusion
             if (!IsHierarchyRoot(root)) return Array.Empty<Material>();
             return root.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials)
                 .Concat(root.GetComponentsInChildren<Projector>(true).Select(p => p.material))
-                .Where(m => m != null && m.shader != null && m.shader.name.StartsWith("Mochie/", StringComparison.Ordinal)
+                .Where(m => m != null && IsMochieShader(m.shader) && m.shader.keywordSpace.FindKeyword(Keyword).isValid
                     && m.HasProperty(ToggleProperty) && m.HasProperty("_LightMesh") && m.HasProperty("_LightTex0"))
                 .Distinct().OrderBy(m => m.name, StringComparer.OrdinalIgnoreCase).ToArray();
         }
@@ -60,8 +66,11 @@ namespace Lightbulb.AreaLitOcclusion
             bool enable = toggle == Toggle.Enable;
             foreach (var material in Collect(root))
             {
+                bool hasOpaqueKeyword = material.HasProperty("_OpaqueLights") && material.shader.keywordSpace.FindKeyword(OpaqueLightsOff).isValid;
+                bool opaqueOff = enable && hasOpaqueKeyword && material.GetFloat("_OpaqueLights") == 0;
                 bool changeToggle = toggle != Toggle.Keep &&
-                    (material.GetInt(ToggleProperty) != (enable ? 1 : 0) || material.IsKeywordEnabled(Keyword) != enable);
+                    (material.GetInt(ToggleProperty) != (enable ? 1 : 0) || material.IsKeywordEnabled(Keyword) != enable ||
+                     (hasOpaqueKeyword && material.IsKeywordEnabled(OpaqueLightsOff) != opaqueOff));
                 var slots = new List<(string property, Texture texture)>();
                 for (int i = 0; i < edits.Length; i++)
                 {
@@ -96,6 +105,9 @@ namespace Lightbulb.AreaLitOcclusion
                         material.SetInt(ToggleProperty, enable ? 1 : 0);
                         if (enable) material.EnableKeyword(Keyword);
                         else material.DisableKeyword(Keyword);
+                        var opaqueKeyword = material.shader.keywordSpace.FindKeyword(OpaqueLightsOff);
+                        if (opaqueKeyword.isValid && material.HasProperty("_OpaqueLights"))
+                            material.SetKeyword(opaqueKeyword, enable && material.GetFloat("_OpaqueLights") == 0);
                     }
                     foreach (var slot in change.slots) material.SetTexture(slot.property, slot.texture);
                     EditorUtility.SetDirty(material);

@@ -41,24 +41,47 @@ namespace Lightbulb.WorldTools
             internal readonly List<string> Errors = new List<string>();
         }
 
-        private static string[] Maps(bool detail) => detail
-            ? new[] { "_DetailOcclusionMap", "_DetailRoughnessMap", "_DetailMetallicMap" }
-            : new[] { "_OcclusionMap", "_RoughnessMap", "_MetallicMap", "_HeightMap" };
+        private static readonly string[] DetailMaps = { "_DetailOcclusionMap", "_DetailRoughnessMap", "_DetailMetallicMap" };
+        private static readonly string[] SpecularDetailMaps = { "_DetailOcclusionMap", "_DetailRoughnessMap" };
+        private static readonly string[] PrimaryMaps = { "_OcclusionMap", "_RoughnessMap", "_MetallicMap", "_HeightMap" };
+        private static readonly string[] MobilePrimaryMaps = { "_OcclusionMap", "_RoughnessMap", "_MetallicMap" };
+
+        internal static bool Supports(Material material) => material != null && material.shader != null &&
+            (material.shader.name == "Mochie/Standard" || material.shader.name == "Mochie/Standard Lite" ||
+                (material.shader.name == "Mochie/Standard Mobile" && UsesRewriteSpecular(material) &&
+                    material.shader.keywordSpace.FindKeyword("_WORKFLOW_PACKED_ON").isValid));
+
+        internal static bool SupportsDetail(Material material) => material.shader.name == "Mochie/Standard";
+
+        // Standard Mobile keeps properties for height and detail data maps, but its passes do not sample them.
+        internal static bool SupportsPrimaryHeight(Material material) => material.shader.name != "Mochie/Standard Mobile";
+
+        private static bool UsesRewriteSpecular(Material material) => material.HasProperty("_SpecTint") &&
+            material.shader.keywordSpace.FindKeyword("_WORKFLOW_SPECULAR_ON").isValid;
+
+        internal static bool ShowsDetailMetallic(Material material) =>
+            material.GetFloat("_PrimaryWorkflow") != 2 || !UsesRewriteSpecular(material);
+
+        private static string[] Maps(Material material, bool detail) => detail ? DetailMaps :
+            SupportsPrimaryHeight(material) ? PrimaryMaps : MobilePrimaryMaps;
+
+        private static string[] ClearableMaps(Material material, bool detail) =>
+            detail && !ShowsDetailMetallic(material) ? SpecularDetailMaps : Maps(material, detail);
 
         internal static Preview Collect(Scene scene, bool includeDetail)
         {
             var preview = new Preview { Scene = scene };
             foreach (Material material in SceneMaterials.Collect(scene))
             {
-                if (material.shader == null || (material.shader.name != "Mochie/Standard" && material.shader.name != "Mochie/Standard Lite")) continue;
+                if (!Supports(material)) continue;
                 string reason = EmptyMaterialMaps.CannotEdit(material);
                 if (reason != null) { preview.Notes.Add(material.name + ": " + reason); continue; }
                 try
                 {
                     bool primary = Eligible(material, false, preview.Notes);
-                    bool detail = includeDetail && material.shader.name == "Mochie/Standard" && Eligible(material, true, preview.Notes);
+                    bool detail = includeDetail && Eligible(material, true, preview.Notes);
                     bool cleanupPrimary = CleanupEligible(material, false, preview.Notes);
-                    bool cleanupDetail = includeDetail && material.shader.name == "Mochie/Standard" && CleanupEligible(material, true, preview.Notes);
+                    bool cleanupDetail = includeDetail && CleanupEligible(material, true, preview.Notes);
                     if (!primary && !detail && !cleanupPrimary && !cleanupDetail)
                     { preview.Notes.Add(material.name + ": no eligible packing or cleanup actions"); continue; }
                     var entry = new Entry { Material = material, Primary = primary, Detail = detail,
@@ -66,7 +89,7 @@ namespace Lightbulb.WorldTools
                     foreach (bool isDetail in new[] { false, true })
                     {
                         if (isDetail ? !detail : !primary) continue;
-                        foreach (string property in Maps(isDetail))
+                        foreach (string property in Maps(material, isDetail))
                         {
                             Texture texture = material.GetTexture(property);
                             if (texture == null) continue;
@@ -93,17 +116,28 @@ namespace Lightbulb.WorldTools
 
         private static bool Eligible(Material material, bool detail, List<string> notes = null)
         {
+            if (detail && !SupportsDetail(material)) return false;
+            string[] maps = Maps(material, detail);
             string prefix = detail ? "_Detail" : "_";
             string workflow = detail ? "_DetailWorkflow" : "_PrimaryWorkflow";
-            var required = Maps(detail).Concat(new[] { workflow, prefix + "PackedMap", prefix + "OcclusionStrength", prefix + "RoughnessStrength", prefix + "MetallicStrength",
+            var required = maps.Concat(new[] { workflow, prefix + "PackedMap", prefix + "OcclusionStrength", prefix + "RoughnessStrength", prefix + "MetallicStrength",
                 prefix + "OcclusionChannel", prefix + "RoughnessChannel", prefix + "MetallicChannel" });
-            if (!detail) required = required.Concat(new[] { "_HeightStrength", "_HeightChannel", "_PackedHeight", "_PackedMetallicStrength", "_PackedRoughnessStrength", "_PackedOcclusionStrength" });
+            if (!detail)
+            {
+                required = required.Concat(new[] { "_PackedMetallicStrength", "_PackedRoughnessStrength", "_PackedOcclusionStrength" });
+                if (SupportsPrimaryHeight(material))
+                    required = required.Concat(new[] { "_HeightStrength", "_HeightChannel", "_PackedHeight" });
+            }
             foreach (string property in required)
                 if (!material.HasProperty(property)) throw new InvalidOperationException("Unsupported Mochie property layout: " + property);
             if (material.GetFloat(workflow) != 0) return false;
             // Multiple slots referencing one texture still consume only one source texture.
             // Primary and detail each produce their own output, so count them independently.
-            int sources = Maps(detail).Select(material.GetTexture).Where(t => t != null).Distinct().Take(2).Count();
+            // Specular only uses detail metallic indirectly when wetness is enabled.
+            bool usesWetness = detail && material.HasProperty("_WetnessToggle") &&
+                material.GetInt("_WetnessToggle") == 1 && material.GetTexture("_WetnessMap") != null;
+            string[] activeMaps = usesWetness ? maps : ClearableMaps(material, detail);
+            int sources = activeMaps.Select(material.GetTexture).Where(t => t != null).Distinct().Take(2).Count();
             if (sources == 1) notes?.Add(material.name + (detail ? ": detail" : ": primary") +
                 " packing skipped: only one distinct source texture; at least two are required.");
             return sources >= 2;
@@ -111,7 +145,9 @@ namespace Lightbulb.WorldTools
 
         private static bool CleanupEligible(Material material, bool detail, List<string> notes)
         {
-            if (material.GetFloat(detail ? "_DetailWorkflow" : "_PrimaryWorkflow") != 1 || !Maps(detail).Any(p => material.GetTexture(p) != null)) return false;
+            if (detail && !SupportsDetail(material)) return false;
+            if (material.GetFloat(detail ? "_DetailWorkflow" : "_PrimaryWorkflow") != 1 ||
+                !ClearableMaps(material, detail).Any(p => material.GetTexture(p) != null)) return false;
             try { RequirePacked(material, detail); return true; }
             catch (InvalidOperationException ex) { notes.Add(material.name + ": " + ex.Message); return false; }
         }
@@ -119,7 +155,8 @@ namespace Lightbulb.WorldTools
         private static void RequirePacked(Material material, bool detail)
         {
             string property = detail ? "_DetailPackedMap" : "_PackedMap";
-            if (material.GetFloat(detail ? "_DetailWorkflow" : "_PrimaryWorkflow") != 1 ||
+            if ((detail && !SupportsDetail(material)) ||
+                material.GetFloat(detail ? "_DetailWorkflow" : "_PrimaryWorkflow") != 1 ||
                 !material.IsKeywordEnabled(detail ? "_WORKFLOW_DETAIL_PACKED_ON" : "_WORKFLOW_PACKED_ON") ||
                 !(material.GetTexture(property) is Texture2D texture) || string.IsNullOrEmpty(AssetDatabase.GetAssetPath(texture)))
                 throw new InvalidOperationException(property + ": cleanup requires an assigned texture asset and an enabled packed workflow/keyword; references retained.");
@@ -129,7 +166,7 @@ namespace Lightbulb.WorldTools
         {
             RequirePacked(material, detail);
             int count = 0;
-            foreach (string property in Maps(detail))
+            foreach (string property in ClearableMaps(material, detail))
             {
                 if (material.GetTexture(property) == null) continue;
                 material.SetTexture(property, null);
@@ -271,7 +308,8 @@ namespace Lightbulb.WorldTools
                 {
                     var properties = MaterialEditor.GetMaterialProperties(new Object[] { material }).ToDictionary(p => p.name);
                     var args = new List<object> { material };
-                    foreach (string name in Maps(detail))
+                    string[] maps = Maps(material, detail);
+                    foreach (string name in maps)
                     {
                         MaterialProperty property = properties[name];
                         args.Add(property);
@@ -280,7 +318,7 @@ namespace Lightbulb.WorldTools
                         for (int i = 0; i < 4; i++) key.Write(st[i]);
                         WriteTexture(key, property.textureValue);
                     }
-                    if (detail) { args.Add(null); args.Add(1f); }
+                    if (detail || !SupportsPrimaryHeight(material)) { args.Add(null); args.Add(1f); }
                     args.Add(properties[detail ? "_DetailPackedMap" : "_PackedMap"]);
                     return args.ToArray();
                 }
@@ -317,7 +355,7 @@ namespace Lightbulb.WorldTools
                         // Mochie's Standard inspector chooses the shared alpha map and neutral values
                         // for missing maps from the mask and blend modes. Let it do that work.
                         key.Write(material.GetInt("_DetailMaskMode"));
-                        foreach (string name in Maps(true))
+                        foreach (string name in DetailMaps)
                         {
                             WriteTexture(key, material.GetTexture(name));
                             key.Write(material.GetInt(name.Substring(0, name.Length - 3) + "Blend"));
@@ -326,9 +364,12 @@ namespace Lightbulb.WorldTools
                     }
 
                     var args = new List<object> { material, "_PackedMap" };
-                    foreach (string name in Maps(false))
+                    // Pass an empty alpha channel on Mobile. Using the same key as desktop with
+                    // no height map allows those materials to share the same RGB PNG.
+                    foreach (string name in PrimaryMaps)
                     {
-                        Texture texture = material.GetTexture(name);
+                        Texture texture = name == "_HeightMap" && !SupportsPrimaryHeight(material)
+                            ? null : material.GetTexture(name);
                         WriteTexture(key, texture);
                         // Standard samples green using shared UVs. Pack at unit strength to retain
                         // editable sliders and allow otherwise identical materials to share pixels.
@@ -397,8 +438,11 @@ namespace Lightbulb.WorldTools
                 material.SetFloat(prefix + "MetallicChannel", 2);
                 if (!detail)
                 {
-                    material.SetFloat("_HeightChannel", 3);
-                    material.SetFloat("_PackedHeight", material.GetTexture("_HeightMap") != null ? 1 : 0);
+                    if (SupportsPrimaryHeight(material))
+                    {
+                        material.SetFloat("_HeightChannel", 3);
+                        material.SetFloat("_PackedHeight", material.GetTexture("_HeightMap") != null ? 1 : 0);
+                    }
                     foreach (string channel in new[] { "Metallic", "Roughness", "Occlusion" })
                         material.SetFloat("_Packed" + channel + "Strength", material.GetFloat("_" + channel + "Strength"));
                 }

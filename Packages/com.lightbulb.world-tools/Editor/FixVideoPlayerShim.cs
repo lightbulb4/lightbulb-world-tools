@@ -11,6 +11,7 @@ namespace Lightbulb.WorldTools
     {
         private const string MenuPath = "Tools/Lightbulb/Fix VideoPlayerShim URL Resolver";
         private const string LogPrefix = "[Lightbulb] ";
+        private const string DialogTitle = "VideoPlayerShim URL Resolver";
 
         [Serializable]
         private sealed class PackageManifest
@@ -25,11 +26,12 @@ namespace Lightbulb.WorldTools
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || BuildPipeline.isBuildingPlayer)
             {
-                Debug.LogWarning(LogPrefix + "Wait until Unity is idle and outside Play Mode, then run the repair.");
+                Report("Repair unavailable", "Wait until Unity is idle and outside Play Mode, then run the repair.", true);
                 return;
             }
 
             string backup;
+            VideoPlayerShimResolverRepair.Outcome outcome;
             string assetPath = "Packages/" + VideoPlayerShimResolverRepair.PackageName + "/" +
                 VideoPlayerShimResolverRepair.ResolverRelativePath;
             try
@@ -37,12 +39,12 @@ namespace Lightbulb.WorldTools
                 var package = PackageInfo.FindForAssetPath("Packages/" + VideoPlayerShimResolverRepair.PackageName);
                 if (package == null || package.name != VideoPlayerShimResolverRepair.PackageName)
                 {
-                    Debug.LogWarning(LogPrefix + "VideoPlayerShim is not installed. Nothing was changed.");
+                    Report("Repair unavailable", "Install VideoPlayerShim in this project to run the repair.", true);
                     return;
                 }
                 if (package.source != PackageSource.Embedded)
                 {
-                    Debug.LogWarning(LogPrefix + "VideoPlayerShim is not an embedded project package. Cached or external packages are not modified.");
+                    Report("Repair unavailable", "This repair requires an embedded VideoPlayerShim package in the project.", true);
                     return;
                 }
 
@@ -54,33 +56,50 @@ namespace Lightbulb.WorldTools
                 if (!AssetDatabase.IsOpenForEdit(assetPath, out string reason, StatusQueryOptions.ForceUpdate))
                     throw new InvalidOperationException("The resolver is not open for editing. " + reason);
 
-                backup = VideoPlayerShimResolverRepair.Apply(
-                    Path.GetDirectoryName(Application.dataPath), package.resolvedPath, package.version);
+                outcome = VideoPlayerShimResolverRepair.Apply(
+                    Path.GetDirectoryName(Application.dataPath), package.resolvedPath, out backup);
             }
             catch (Exception exception)
             {
-                Debug.LogWarning(LogPrefix + "VideoPlayerShim repair stopped: " + exception.Message);
+                Report("Repair failed", exception.Message, true);
                 return;
             }
 
-            if (backup == null)
+            if (outcome == VideoPlayerShimResolverRepair.Outcome.AlreadyRepaired)
             {
-                Debug.Log(LogPrefix + "VideoPlayerShim already has a recognized URL resolver repair. Nothing was changed.");
+                Report("Already repaired", "This resolver already has a recognized repair.");
+                return;
+            }
+            if (outcome == VideoPlayerShimResolverRepair.Outcome.Unsuitable)
+            {
+                Report("Repair unavailable", "The installed resolver uses unfamiliar code. No files were changed.", true);
                 return;
             }
 
-            // Log recovery details before requesting a script import/domain reload.
-            Debug.Log(LogPrefix + "VideoPlayerShim URL resolver fixed. Direct streams bypass yt-dlp; resolver errors no longer become media URLs. " +
-                "Original backup: " + backup + "\nTo undo, close Unity and copy this backup over " + assetPath +
-                ". This is a source-file repair, not Unity Undo. Library backups are removed if you delete Library.");
+            string recovery = "\n\nOriginal backup\n" + backup +
+                "\n\nTo restore it, close Unity and copy the backup over " + assetPath + ".";
             try
             {
                 AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate);
             }
             catch (Exception exception)
             {
-                Debug.LogWarning(LogPrefix + "The repair is saved, but Unity could not import it. Refresh or reopen the project. " + exception.Message);
+                Report("Repair saved, import failed",
+                    "Refresh or reopen the project to import the repaired resolver. " + exception.Message + recovery, true);
+                return;
             }
+
+            Report("Repair applied", "Direct streams bypass yt-dlp. The resolver now stops when yt-dlp fails." + recovery);
+        }
+
+        private static void Report(string result, string message, bool warning = false)
+        {
+            string summary = result + ". " + message;
+            if (warning)
+                Debug.LogWarning(LogPrefix + DialogTitle + ". " + summary);
+            else
+                Debug.Log(LogPrefix + DialogTitle + ". " + summary);
+            EditorUtility.DisplayDialog(DialogTitle + " — " + result, message, "OK");
         }
     }
 }

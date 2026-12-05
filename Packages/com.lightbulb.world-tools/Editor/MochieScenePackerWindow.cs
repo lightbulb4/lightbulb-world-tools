@@ -30,7 +30,8 @@ namespace Lightbulb.WorldTools
         {
             EditorGUILayout.LabelField("Pack Mochie Materials in Scene", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox("Uses Mochie Standard's installed texture packer. Scans materials assigned to the active scene, " +
-                "including inactive objects. Supports Standard and Standard Lite primary maps, and Standard detail maps.", MessageType.Info);
+                "including inactive objects. Packs primary metallic, roughness, and AO on Standard, Standard Lite, and Standard Mobile. " +
+                "Standard and Standard Lite also support packed height. Standard supports packed detail maps.", MessageType.Info);
             EditorGUILayout.HelpBox("Successful packing clears the separate data-map references. Already-packed materials with leftover references " +
                 "are included for cleanup without repacking. Texture files are kept; Undo restores the references.", MessageType.Info);
             EditorGUILayout.HelpBox("Matching packing inputs share one new PNG per batch, saved beside the first matching material. AreaLit settings stay independent. " +
@@ -61,7 +62,9 @@ namespace Lightbulb.WorldTools
                                     entry.Included = EditorGUILayout.Toggle(entry.Included, GUILayout.Width(18));
                                     EditorGUILayout.ObjectField(entry.Material, typeof(Material), false);
                                 }
-                                if (entry.Primary) EditorGUILayout.LabelField("Pack primary: AO / roughness / metallic / height", EditorStyles.wordWrappedMiniLabel);
+                                if (entry.Primary)
+                                    EditorGUILayout.LabelField("Pack primary maps (AO / roughness / metallic" +
+                                        (MochieScenePacker.SupportsPrimaryHeight(entry.Material) ? " / height)" : ")"), EditorStyles.wordWrappedMiniLabel);
                                 if (entry.Detail) EditorGUILayout.LabelField("Pack detail: AO / roughness / metallic", EditorStyles.wordWrappedMiniLabel);
                                 if (entry.CleanupPrimary) EditorGUILayout.LabelField("Clear leftover primary references (already packed)", EditorStyles.wordWrappedMiniLabel);
                                 if (entry.CleanupDetail) EditorGUILayout.LabelField("Clear leftover detail references (already packed)", EditorStyles.wordWrappedMiniLabel);

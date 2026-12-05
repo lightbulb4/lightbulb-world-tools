@@ -206,7 +206,9 @@ namespace Lightbulb.AreaLitOcclusion
             var emitter = shader == "AreaLit/LightMesh";
             var projector = shader == "AreaLit/Projector";
             var native = shader.StartsWith("AreaLit/Standard", StringComparison.Ordinal);
-            var integration = material.HasProperty("_AreaLitToggle") && material.HasProperty("_LightMesh") &&
+            var integration = (!MochieAreaLitHierarchy.IsMochieShader(material.shader) ||
+                               material.shader.keywordSpace.FindKeyword(MochieAreaLitHierarchy.Keyword).isValid) &&
+                              material.HasProperty("_AreaLitToggle") && material.HasProperty("_LightMesh") &&
                               material.HasProperty("_LightTex0") && material.GetFloat("_AreaLitToggle") > 0.5f;
             if (!emitter && !projector && !native && !integration) return null;
             return new MaterialUse

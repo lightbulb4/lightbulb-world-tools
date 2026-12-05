@@ -19,10 +19,10 @@ namespace Lightbulb.WorldTools
             { Label = label; Property = property; Toggle = toggle; }
         }
 
-        // The Light Volumes section shared by Mochie Standard and Standard Lite (v2.13).
+        // Shared Light Volumes controls on the supported Standard shaders.
         internal static readonly Setting[] Settings =
         {
-            new Setting("Light Volumes", "_LightVolumesToggle", true),
+            new Setting("Light Volumes", VolumeToggle, true),
             new Setting("Strength (0–1)", "_LightVolumeStrength"),
             new Setting("Additive Light Volumes", "_AdditiveLightVolumesToggle", true),
             new Setting("Additive strength", "_AdditiveLightVolumeStrength"),
@@ -41,8 +41,24 @@ namespace Lightbulb.WorldTools
             { Setting = setting; Operation = operation; Value = value; }
         }
 
+        internal const string VolumeToggle = "_LightVolumesToggle";
+        internal const string VolumeKeyword = "_LIGHTVOLUMES_ON";
+
+        internal static bool UsesVolumeKeyword(Material material) =>
+            material.shader.keywordSpace.FindKeyword(VolumeKeyword).isValid;
+
+        internal static bool SupportsMobile(Material material) =>
+            material.shader.name == "Mochie/Standard Mobile" && UsesVolumeKeyword(material);
+
+        internal static void SetVolumes(Material material, float value, bool keywordEnabled)
+        {
+            material.SetFloat(VolumeToggle, value);
+            var keyword = material.shader.keywordSpace.FindKeyword(VolumeKeyword);
+            if (keyword.isValid) material.SetKeyword(keyword, keywordEnabled);
+        }
+
         internal static bool Supports(Material material) => material != null && material.shader != null &&
-            (material.shader.name == "Mochie/Standard" || material.shader.name == "Mochie/Standard Lite");
+            (material.shader.name == "Mochie/Standard" || material.shader.name == "Mochie/Standard Lite" || SupportsMobile(material));
 
         internal static List<Material> Collect(Scene scene, Action<string> warn = null)
         {
@@ -113,7 +129,9 @@ namespace Lightbulb.WorldTools
                     float value = edit.Operation == Operation.Add ? current + edit.Value : edit.Value;
                     if (!Finite(value)) throw new InvalidOperationException(material.name + ": " + setting.Label + " would not be finite. No materials changed.");
                     if (edit.Setting == 1) value = Mathf.Clamp01(value);
-                    if (current != value) changes.Add((material, edit, value));
+                    bool staleKeyword = setting.Property == VolumeToggle && UsesVolumeKeyword(material) &&
+                        material.IsKeywordEnabled(VolumeKeyword) != (value == 1);
+                    if (current != value || staleKeyword) changes.Add((material, edit, value));
                 }
             }
             var changed = changes.Select(c => c.material).Distinct().ToArray();
@@ -123,7 +141,11 @@ namespace Lightbulb.WorldTools
             Undo.SetCurrentGroupName("Edit Mochie Light Volumes in Scene");
             Undo.RecordObjects(changed, "Edit Mochie Light Volumes in Scene");
             foreach (var change in changes)
-                change.material.SetFloat(Settings[change.edit.Setting].Property, change.value);
+            {
+                var property = Settings[change.edit.Setting].Property;
+                if (property == VolumeToggle) SetVolumes(change.material, change.value, change.value == 1);
+                else change.material.SetFloat(property, change.value);
+            }
             foreach (Material material in changed)
             {
                 EditorUtility.SetDirty(material);

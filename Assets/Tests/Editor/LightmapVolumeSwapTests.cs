@@ -91,6 +91,17 @@ namespace Lightbulb.WorldTools.Tests
             Assert.That(state.applied, Is.False);
             Assert.That(RendererLightingSettings.Scale(first), Is.EqualTo(.37f));
         }
+        [Test] public void RestoresOriginalKeywordEvenWhenItDisagreedWithTheProperty()
+        {
+            if (!MochieLightVolumes.UsesVolumeKeyword(material)) Assert.Ignore("Requires the keyword-driven Standard shader.");
+            material.SetFloat(LightmapVolumeSwap.Volumes, 1);
+            material.DisableKeyword(MochieLightVolumes.VolumeKeyword);
+            var state = LightmapVolumeSwap.Apply(LightmapVolumeSwap.Scan(SceneManager.GetActiveScene()), false, true, false);
+            Assert.That(material.IsKeywordEnabled(MochieLightVolumes.VolumeKeyword), Is.True);
+            LightmapVolumeSwap.Restore(state);
+            Assert.That(material.GetFloat(LightmapVolumeSwap.Volumes), Is.EqualTo(1));
+            Assert.That(material.IsKeywordEnabled(MochieLightVolumes.VolumeKeyword), Is.False);
+        }
         [Test] public void OptionsOnlyChangeAndRestoreSelectedProperties()
         {
             var state = LightmapVolumeSwap.Apply(LightmapVolumeSwap.Scan(SceneManager.GetActiveScene()), false, false, true);

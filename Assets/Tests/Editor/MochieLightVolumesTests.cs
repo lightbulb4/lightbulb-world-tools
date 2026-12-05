@@ -43,6 +43,9 @@ namespace Lightbulb.WorldTools.Tests
         {
             string name = "Standard" + (isLite ? " Lite" : "");
             var shader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Mochie/Standard Shader/" + name + ".shader");
+            if (shader == null)
+                shader = AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.mochie.shaders/Standard Shader/" +
+                    (isLite ? "Standard Mobile" : "Standard") + ".shader");
             if (shader != null) return shader;
             // A minimal property contract keeps the package tests independent of third-party assets.
             string path = folder + "/" + name + ".shader";
@@ -78,6 +81,8 @@ namespace Lightbulb.WorldTools.Tests
 
         [Test] public void SetsEverySupportedPropertyAndPreservesOtherMaterialsAndSettings()
         {
+            // Mochie's importer rebuilds the opaque render queue from its authored offset on save.
+            if (standard.HasProperty("_QueueOffset")) standard.SetInt("_QueueOffset", 451);
             standard.renderQueue = 2451;
             var edits = Settings.Select((s, i) => new Edit(i, Operation.Set, s.Toggle ? 1 : .75f)).ToArray();
             float unusedBefore = unused.GetFloat(Settings[1].Property);
@@ -89,6 +94,22 @@ namespace Lightbulb.WorldTools.Tests
             Assert.That(unused.GetFloat(Settings[1].Property), Is.EqualTo(unusedBefore));
             Assert.That(unrelated.shader.name, Is.EqualTo("Unlit/Color"));
             Assert.That(Apply(scene, edits), Is.Zero, "Already matching materials should not be rewritten.");
+        }
+
+        [Test] public void SettingVolumeToggleRepairsStaleKeywordWithoutTouchingOtherSettings()
+        {
+            if (!UsesVolumeKeyword(standard)) Assert.Ignore("Requires the keyword-driven Standard shader.");
+            foreach (var mat in Collect(scene))
+            {
+                mat.SetFloat(VolumeToggle, 1);
+                mat.DisableKeyword(VolumeKeyword);
+            }
+            var edit = new Edit(0, Operation.Set, 1);
+            Assert.That(Apply(scene, new[] { edit }), Is.EqualTo(2));
+            foreach (var mat in Collect(scene)) Assert.That(mat.IsKeywordEnabled(VolumeKeyword), Is.True);
+            Assert.That(Apply(scene, new[] { edit }), Is.Zero);
+            Assert.That(Apply(scene, new[] { new Edit(0, Operation.Set, 0) }), Is.EqualTo(2));
+            foreach (var mat in Collect(scene)) Assert.That(mat.IsKeywordEnabled(VolumeKeyword), Is.False);
         }
 
         [Test] public void RelativeSpecularStepsUseEachOriginalAndLeaveOtherSettingsAlone()

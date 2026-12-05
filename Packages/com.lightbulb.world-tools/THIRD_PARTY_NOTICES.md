@@ -4,9 +4,9 @@
 
 Source: <https://gitlab.com/techanon/videoplayershim>
 
-Included in: `Editor/VideoPlayerShimResolverRepair.cs` (`RepairedMethods`)
+Included in: `Editor/VideoPlayerShimResolverRepair.cs` (source patterns and repair template)
 
-The template is derived from `Editor/PlayModeUrlResolverShim.cs` in the official 1.5.0 release. It adds early non-HTTPS passthrough and separates resolver errors from successful URL output. The repair preserves the existing source header and attribution.
+The source patterns and repair template are based on the affected resolver logic in `Editor/PlayModeUrlResolverShim.cs` from the 1.5.0 through 1.7.0 releases. The repair adds early non-HTTPS passthrough where needed and separates resolver errors from successful URL output. It preserves the existing source header and attribution.
 
 ISC License
 

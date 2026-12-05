@@ -6,7 +6,7 @@ General-purpose helpers have a separate entry: **Tools > Lightbulb > AreaLit Con
 
 ## Configure a hierarchy
 
-To configure a single hierarchy, right-click its parent and choose **Lightbulb > Configure Mochie AreaLit**. This includes the parent, inactive children, and disabled renderers. Choose **Enable** or **Disable** for AreaLit and **Keep**, **Assign**, or **Clear** for each binding. **Mesh** accepts the AreaLit light-data texture. **Texture 0 through 2** accept 2D textures and **Texture 3+** accepts a 2D texture array. **Apply to hierarchy** edits each compatible shared material once. Other objects using those materials see the edits. Unity Undo restores the batch.
+To configure a single hierarchy, right-click its parent and choose **Lightbulb > Configure Mochie AreaLit**. This includes the parent, inactive children, and disabled renderers. Choose **Enable** or **Disable** for AreaLit and **Keep**, **Assign**, or **Clear** for each binding. **Mesh** accepts the AreaLit light-data texture. **Texture 0 through 2** accept 2D textures and **Texture 3+** accepts a 2D texture array. **Apply to hierarchy** edits each compatible shared material once. Mochie receivers must declare the AreaLit shader keyword. This includes tessellated Water Pro and skips Water Mobile, whose material exposes unused AreaLit slots. Other objects using those materials see the edits. Unity Undo restores the batch.
 
 ## Configuration audit
 

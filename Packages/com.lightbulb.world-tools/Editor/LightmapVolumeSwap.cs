@@ -11,7 +11,7 @@ namespace Lightbulb.WorldTools
 {
     internal static class LightmapVolumeSwap
     {
-        internal const string Volumes = "_LightVolumesToggle", Specularity = "_LightVolumeSpecularity";
+        internal const string Volumes = MochieLightVolumes.VolumeToggle, Specularity = "_LightVolumeSpecularity";
         const string Operation = "Swap lightmaps and Light Volumes";
         internal sealed class Preview
         {
@@ -22,7 +22,7 @@ namespace Lightbulb.WorldTools
             internal int mixedRenderers, otherMaterialUsers;
         }
 
-        internal static bool Matches(Material m) => m != null && m.shader != null && m.shader.name == "Mochie/Standard";
+        internal static bool Matches(Material m) => m != null && m.shader != null && (m.shader.name == "Mochie/Standard" || MochieLightVolumes.SupportsMobile(m));
         internal static LightmapVolumeSwapState State(Scene scene) => scene.GetRootGameObjects()
             .SelectMany(g => g.GetComponentsInChildren<LightmapVolumeSwapState>(true)).SingleOrDefault();
         internal static void RequireReady(Scene scene)
@@ -45,12 +45,13 @@ namespace Lightbulb.WorldTools
                 + ":" + (int)r.receiveGI + ":" + string.Join(",", r.sharedMaterials.Select(m => m == null ? 0 : m.GetInstanceID()))))
                 + "|" + string.Join(";", materials.Select(m => m.GetInstanceID() + ":" + m.shader.GetInstanceID() + ":"
                     + (m.HasProperty(Volumes) ? m.GetFloat(Volumes).ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "missing") + ":"
+                    + (MochieLightVolumes.UsesVolumeKeyword(m) && m.IsKeywordEnabled(MochieLightVolumes.VolumeKeyword)) + ":"
                     + (m.HasProperty(Specularity) ? m.GetFloat(Specularity).ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "missing")));
             return preview;
         }
         static void ValidateMaterial(Material m, bool volumes, bool specularity)
         {
-            if (!Matches(m)) throw new InvalidOperationException("A recorded material is missing or no longer uses Mochie/Standard.");
+            if (!Matches(m)) throw new InvalidOperationException("A recorded material is missing or no longer uses a supported Mochie Standard shader.");
             if ((volumes && !m.HasProperty(Volumes)) || (specularity && !m.HasProperty(Specularity)))
                 throw new InvalidOperationException(m.name + " does not expose the requested Light Volume properties.");
             string path = AssetDatabase.GetAssetPath(m);
@@ -61,7 +62,7 @@ namespace Lightbulb.WorldTools
         {
             RequireReady(preview.scene);
             if (!scale && !volumes && !specularity) throw new InvalidOperationException("Choose at least one change.");
-            if (preview.renderers.Length == 0) throw new InvalidOperationException("No matching GI-contributing Mochie/Standard renderers.");
+            if (preview.renderers.Length == 0) throw new InvalidOperationException("No matching GI-contributing Mochie Standard renderers.");
             if (Scan(preview.scene).fingerprint != preview.fingerprint) throw new InvalidOperationException("Scene or material settings changed. Scan again before applying.");
             var state = State(preview.scene);
             if (state != null && state.applied) throw new InvalidOperationException("Restore the recorded settings before starting another swap.");
@@ -80,13 +81,16 @@ namespace Lightbulb.WorldTools
                 state.surfaces = scale ? preview.renderers.Select(r => new LightmapVolumeSwapState.Surface { renderer = r, scale = RendererLightingSettings.Scale(r) }).ToList()
                     : new List<LightmapVolumeSwapState.Surface>();
                 state.materials = volumes || specularity ? preview.materials.Select(m => new LightmapVolumeSwapState.MaterialSettings
-                    { material = m, volumes = volumes ? m.GetFloat(Volumes) : 0, specularity = specularity ? m.GetFloat(Specularity) : 0 }).ToList()
+                    { material = m, volumes = volumes ? m.GetFloat(Volumes) : 0,
+                        hasVolumeKeywordState = volumes && MochieLightVolumes.UsesVolumeKeyword(m),
+                        volumeKeywordEnabled = volumes && m.IsKeywordEnabled(MochieLightVolumes.VolumeKeyword),
+                        specularity = specularity ? m.GetFloat(Specularity) : 0 }).ToList()
                     : new List<LightmapVolumeSwapState.MaterialSettings>();
                 Undo.RecordObjects(state.surfaces.Select(s => (Object)s.renderer).Concat(state.materials.Select(m => (Object)m.material)).ToArray(), Operation);
                 foreach (var s in state.surfaces) RendererLightingSettings.SetScale(s.renderer, 0);
                 foreach (var m in state.materials)
                 {
-                    if (volumes) m.material.SetFloat(Volumes, 1);
+                    if (volumes) MochieLightVolumes.SetVolumes(m.material, 1, true);
                     if (specularity) m.material.SetFloat(Specularity, 1);
                     EditorUtility.SetDirty(m.material);
                 }
@@ -113,7 +117,8 @@ namespace Lightbulb.WorldTools
                 foreach (var s in state.surfaces) RendererLightingSettings.SetScale(s.renderer, s.scale);
                 foreach (var m in state.materials)
                 {
-                    if (state.changeVolumes) m.material.SetFloat(Volumes, m.volumes);
+                    if (state.changeVolumes) MochieLightVolumes.SetVolumes(m.material, m.volumes,
+                        m.hasVolumeKeywordState ? m.volumeKeywordEnabled : m.volumes == 1);
                     if (state.changeSpecularity) m.material.SetFloat(Specularity, m.specularity);
                     EditorUtility.SetDirty(m.material);
                 }

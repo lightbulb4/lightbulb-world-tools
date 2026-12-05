@@ -17,6 +17,7 @@ namespace Lightbulb.WorldTools
         {
             public Material material;
             public float volumes, specularity;
+            public bool hasVolumeKeywordState, volumeKeywordEnabled;
         }
         public bool applied, changeScale, changeVolumes, changeSpecularity;
         public List<Surface> surfaces = new List<Surface>();

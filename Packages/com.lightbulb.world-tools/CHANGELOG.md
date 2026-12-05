@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.32 - 2026-12-05
+
+- Fix VideoPlayerShim URL Resolver recognizes compatible resolver code across releases, including 1.7.0. Failed yt-dlp requests stop after the error callback. The menu displays the result and gives the backup path when a repair is applied.
+- Add support for the Mochie 2.0 VPM rewrite in texture packing and linear texture repair. Standard Mobile keeps its unused height and detail maps, and the specular workflow keeps its specular color texture.
+- Mochie Light Volumes and the Bakery LV3 Swapper update the shader keyword used by Standard and compatible Standard Mobile materials. The swapper restores its previous state.
+- AreaLit configuration and auditing recognize compatible Mochie variants, including tessellated Water Pro, and skip Water Mobile.
+
 ## 0.1.31 - 2026-11-21
 
 - Mochie Light Volumes now lists materials that have no asset file in a warning and continues applying changes to saved materials.

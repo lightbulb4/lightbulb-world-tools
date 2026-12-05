@@ -30,6 +30,7 @@ namespace Lightbulb.AreaLitOcclusion.Tests
             string path = folder + "/Receiver.shader";
             File.WriteAllText(path, @"Shader ""Mochie/HierarchyTest"" { Properties {
                 _AreaLitToggle (""Toggle"", Float) = 0
+                _OpaqueLights (""Opaque Lights"", Float) = 1
                 _LightMesh (""Mesh"", 2D) = ""black"" {}
                 _LightTex0 (""0"", 2D) = ""white"" {}
                 _LightTex1 (""1"", 2D) = ""black"" {}
@@ -39,6 +40,7 @@ namespace Lightbulb.AreaLitOcclusion.Tests
             #pragma vertex vert
             #pragma fragment frag
             #pragma shader_feature_local _AREALIT_ON
+            #pragma shader_feature_local _OPAQUELIGHTS_OFF
             float4 vert(float4 vertex : POSITION) : SV_POSITION { return vertex; }
             float4 frag() : SV_Target { return 0; }
             ENDCG
@@ -88,6 +90,7 @@ namespace Lightbulb.AreaLitOcclusion.Tests
             Assert.That(Collect(root), Is.EquivalentTo(new[] { parentMat, childMat }));
             parentMat.SetTexture("_LightTex0", image);
             childMat.SetTexture("_LightTex2", image);
+            childMat.SetFloat("_OpaqueLights", 0);
             edits[0] = new SlotEdit { action = Assignment.Assign, texture = data };
             edits[2] = new SlotEdit { action = Assignment.Assign, texture = image };
             edits[3].action = Assignment.Clear;
@@ -103,6 +106,8 @@ namespace Lightbulb.AreaLitOcclusion.Tests
                 Assert.That(material.GetTexture("_LightTex2"), Is.Null);
                 Assert.That(material.GetTexture("_LightTex3"), Is.EqualTo(array));
             }
+            Assert.That(childMat.IsKeywordEnabled("_OPAQUELIGHTS_OFF"), Is.True);
+            Assert.That(parentMat.IsKeywordEnabled("_OPAQUELIGHTS_OFF"), Is.False);
             Assert.That(parentMat.GetTexture("_LightTex0"), Is.EqualTo(image));
             Assert.That(outsideMat.GetInt(ToggleProperty), Is.Zero);
             Assert.That(outsideMat.GetTexture("_LightMesh"), Is.Null);
@@ -138,6 +143,7 @@ namespace Lightbulb.AreaLitOcclusion.Tests
                 Assert.That(Apply(root, Toggle.Keep, edits, out var skipped), Is.EqualTo(2));
                 Assert.That(skipped.Count, Is.EqualTo(1));
                 Assert.That(temporary.GetTexture("_LightTex0"), Is.Null);
+                Assert.That(childMat.IsKeywordEnabled("_OPAQUELIGHTS_OFF"), Is.False);
                 Assert.That(parentMat.GetTexture("_LightTex0"), Is.EqualTo(image));
                 Assert.That(parentMat.GetInt(ToggleProperty), Is.Zero);
             }

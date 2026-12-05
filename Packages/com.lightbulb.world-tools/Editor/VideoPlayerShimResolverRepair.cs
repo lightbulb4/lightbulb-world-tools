@@ -1,29 +1,25 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Lightbulb.WorldTools
 {
-    // Only a byte-identified upstream release is patched; custom source is never guessed at.
+    // Match the affected methods before editing so unrelated package changes can stay in place.
     internal static class VideoPlayerShimResolverRepair
     {
         internal const string PackageName = "dev.architech.videoplayershim";
-        internal const string SupportedVersion = "1.5.0";
         internal const string ResolverRelativePath = "Editor/PlayModeUrlResolverShim.cs";
-        private const string OriginalHash = "1eac5c7a5ff9a8684fcd7b8900a9b8c4bfc2353f7ccca1ca31741b2fb9f90a8e";
         private const string RepairedHash = "f745c4591ff2a51a28cc6eb939656f9de64477b721ef48de29db1d5f41e36759";
-        // Earlier local repair: early protocol bypass plus separate stdout URL and terminating errors.
         private const string EarlierRepairHash = "dec5dada8e9146e0c2fb8bb08d3b60c04e0909a9cd0f66139792056c6eb2bc60";
-        private const string ReplacementStart = "        static void ResolveURLCallback(";
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
-        // Returns the original-file backup path, or null when the known repair is already present.
-        internal static string Apply(string projectRoot, string packageRoot, string version)
+        internal enum Outcome { Repaired, AlreadyRepaired, Unsuitable }
+
+        internal static Outcome Apply(string projectRoot, string packageRoot, out string backup)
         {
-            if (version != SupportedVersion)
-                throw new InvalidOperationException("Only VideoPlayerShim 1.5.0 is supported. This version was not changed.");
+            backup = null;
 
             projectRoot = Path.GetFullPath(projectRoot);
             if (!string.Equals(projectRoot.TrimEnd(Path.DirectorySeparatorChar), Directory.GetCurrentDirectory().TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
@@ -46,24 +42,16 @@ namespace Lightbulb.WorldTools
             int offset = hasBom ? 3 : 0;
             string source = Utf8.GetString(original, offset, original.Length - offset);
             string normalized = source.Replace("\r\n", "\n");
-            string hash = Hash(normalized);
-            if (hash == RepairedHash || hash == EarlierRepairHash)
-                return null;
-            if (hash != OriginalHash)
-                throw new InvalidOperationException("The resolver does not match the known broken 1.5.0 release or a recognized repair. Custom or unfamiliar code was left untouched.");
-            if ((File.GetAttributes(target) & FileAttributes.ReadOnly) != 0)
-                throw new InvalidOperationException("The resolver script is read-only. Check it out before running this command.");
-
             bool crlf = source.Contains("\r\n");
-            if (crlf && source.Replace("\r\n", "").Contains("\n"))
+            if (normalized.Contains("\r") || (crlf && source.Replace("\r\n", "").Contains("\n")))
                 throw new InvalidOperationException("The resolver has mixed line endings. Nothing was changed.");
 
-            int start = normalized.IndexOf(ReplacementStart, StringComparison.Ordinal);
-            if (start < 0)
-                throw new InvalidOperationException("The expected resolver methods were not found. Nothing was changed.");
-            string repaired = normalized.Substring(0, start) + RepairedMethods.Replace("\r\n", "\n");
-            if (Hash(repaired) != RepairedHash)
-                throw new InvalidOperationException("The repair template failed its integrity check. Nothing was changed.");
+            if (!TryRepairSource(normalized, out string repaired))
+                return Outcome.Unsuitable;
+            if (repaired == normalized)
+                return Outcome.AlreadyRepaired;
+            if ((File.GetAttributes(target) & FileAttributes.ReadOnly) != 0)
+                throw new InvalidOperationException("The resolver script is read-only. Check it out before running this command.");
             if (crlf)
                 repaired = repaired.Replace("\n", "\r\n");
 
@@ -72,15 +60,11 @@ namespace Lightbulb.WorldTools
                 bytes = new byte[] { 0xef, 0xbb, 0xbf }.Concat(bytes).ToArray();
 
             var relative = target.Substring(projectRoot.Length + 1).Replace('\\', '/');
-            var backup = ToolBackups.Preserve(relative, original);
+            backup = PreserveBeforeRepair(relative, original);
             var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush(true);
-                }
+                WriteCompleteFile(temporary, bytes);
 
                 EnsureNoLinks(target);
                 if (!File.ReadAllBytes(target).SequenceEqual(original))
@@ -90,7 +74,7 @@ namespace Lightbulb.WorldTools
                 File.Replace(temporary, target, null);
                 if (!File.ReadAllBytes(target).SequenceEqual(bytes))
                     throw new IOException("The resolver was replaced but verification failed. Restore the original from: " + backup);
-                return backup;
+                return Outcome.Repaired;
             }
             finally
             {
@@ -99,10 +83,46 @@ namespace Lightbulb.WorldTools
             }
         }
 
-        private static string Hash(string value)
+        private static string PreserveBeforeRepair(string relative, byte[] original)
         {
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(Utf8.GetBytes(value))).Replace("-", "").ToLowerInvariant();
+            string firstBackup = ToolBackups.Preserve(relative, original);
+            if (File.ReadAllBytes(ToolBackups.IOPath(firstBackup)).SequenceEqual(original))
+                return firstBackup;
+
+            // Keep the first original and retain the exact file being replaced after a package update.
+            string snapshot = ToolBackups.Root + "/BeforeRepair/VideoPlayerShim/" +
+                ToolBackups.Digest(original) + "/" + Path.GetFileName(relative);
+            ToolBackups.SafePath(ToolBackups.Root, snapshot);
+            string snapshotPath = ToolBackups.IOPath(snapshot);
+            if (!File.Exists(snapshotPath))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(snapshotPath));
+                ToolBackups.SafePath(ToolBackups.Root, snapshot);
+                string temporary = snapshotPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    WriteCompleteFile(temporary, original);
+                    try { File.Move(temporary, snapshotPath); }
+                    catch (IOException) when (File.Exists(snapshotPath)) { } // Another repair published this backup.
+                }
+                finally
+                {
+                    if (File.Exists(temporary))
+                        File.Delete(temporary);
+                }
+            }
+            if (!File.ReadAllBytes(snapshotPath).SequenceEqual(original))
+                throw new IOException("The resolver backup could not be verified.");
+            return snapshot;
+        }
+
+        private static void WriteCompleteFile(string path, byte[] bytes)
+        {
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
         }
 
         private static void EnsureNoLinks(string path)
@@ -115,50 +135,179 @@ namespace Lightbulb.WorldTools
             }
         }
 
-        // Derived from ArchiTech.VideoPlayerShim 1.5.0 (ISC); see THIRD_PARTY_NOTICES.md.
-        // Verified against the author's VPM archive:
-        // https://gitlab.com/techanon/videoplayershim/-/releases/v1.5.0/downloads/package/ArchiTech.VideoPlayerShim_v1.5.0.zip
-        // Archive SHA-256: c36eb51d5f8b9476d77c8561e7783af4f04a8e2425d9ef5977d239da5c8b454d
-        private const string RepairedMethods = @"        static void ResolveURLCallback(VRCUrl url, int resolution, UnityEngine.Object videoPlayer, Action<string> urlResolvedCallback, Action<VideoError> errorCallback)
+        // Treat comments and quoted literals as whole tokens. This keeps examples in a comment
+        // from counting as a live method or causing a replacement inside the comment.
+        private static readonly Regex CodeToken = new Regex(
+            @"(?<conditional>^[ \t]*\#[ \t]*(?:if|(?<endif>endif))\b[^\n]*)|(?<comment>//[^\n]*|/\*[\s\S]*?\*/)|@""(?:""""|[^""])*""|""(?:\\.|[^""\\\n])*""|'(?:\\.|[^'\\\n])*'|\w+|[^\s]",
+            RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+        internal static bool TryRepairSource(string normalized, out string repaired)
+        {
+            repaired = normalized;
+            // Preserve the two pre-existing repairs as no-ops, including the earlier local repair.
+            string hash = ToolBackups.Digest(Utf8.GetBytes(normalized));
+            if (hash == RepairedHash || hash == EarlierRepairHash)
+                return true;
+
+            var tokens = CodeToken.Matches(normalized).Cast<Match>()
+                .Where(token => !token.Groups["comment"].Success).ToArray();
+            if (!TryFindMethod(tokens, "ResolveURLCallback", 1, CallbackStart, out int callback) ||
+                !TryFindMethod(tokens, "URLResolveCoroutine", 2, CoroutineStart, out int coroutine))
+                return false;
+
+            bool hasDirectBypass = MatchCode(tokens, callback, OriginalDirectBypass, out int launch) ||
+                MatchCode(tokens, callback, AddedDirectBypass, out launch);
+            if (!hasDirectBypass)
+                launch = callback;
+
+            if (!MatchesLaunch(tokens, launch) ||
+                Enumerable.Range(0, tokens.Length).Count(index =>
+                    tokens[index].Value == "ErrorText" && MatchCode(tokens, index, @"ErrorText = ""ERROR:"";", out _)) != 1)
+                return false;
+
+            if (hasDirectBypass && MatchCode(tokens, coroutine, RepairedCoroutine, out _))
+                return true;
+            if (!MatchCode(tokens, coroutine, BrokenCoroutine, out int coroutineEnd))
+                return false;
+
+            int afterOpenBrace = tokens[coroutine - 1].Index + 1;
+            int afterCloseBrace = tokens[coroutineEnd - 1].Index + 1;
+            string coroutineReplacement = "\n" + RepairedCoroutine.Replace("\r\n", "\n");
+            repaired = normalized.Substring(0, afterOpenBrace) + coroutineReplacement + normalized.Substring(afterCloseBrace);
+            if (!hasDirectBypass)
+            {
+                int processStart = tokens[launch].Index;
+                if (processStart >= afterCloseBrace)
+                    processStart += coroutineReplacement.Length - (afterCloseBrace - afterOpenBrace);
+                repaired = repaired.Insert(processStart,
+                    AddedDirectBypass.Replace("\r\n", "\n").TrimStart() + "\n\n            ");
+            }
+
+            return true;
+        }
+
+        private static bool MatchesLaunch(Match[] tokens, int start)
+        {
+            if (!MatchCode(tokens, start, LaunchSetup, out int arguments) ||
+                !ReadQuotedString(tokens, arguments, out int afterArgument, out string argument) ||
+                !Regex.IsMatch(argument, @"(?:^|\s|""|')--get-url(?:\s|""|')") ||
+                !MatchCode(tokens, afterArgument, ";", out int next))
+                return false;
+
+            if (MatchCode(tokens, next, "Debug.Log(", out int log) ||
+                MatchCode(tokens, next, "UnityEngine.Debug.Log(", out log))
+            {
+                if (!ReadQuotedString(tokens, log, out int afterMessage, out _) ||
+                    !MatchCode(tokens, afterMessage, ");", out next))
+                    return false;
+            }
+
+            return MatchCode(tokens, next, LaunchAndCall, out _);
+        }
+
+        private static bool ReadQuotedString(Match[] tokens, int start, out int end, out string value)
+        {
+            if (start < tokens.Length && tokens[start].Value == "$")
+                start++;
+            end = start + 1;
+            value = start < tokens.Length ? tokens[start].Value : string.Empty;
+            return value.StartsWith("\"", StringComparison.Ordinal) || value.StartsWith("@\"", StringComparison.Ordinal);
+        }
+
+        // The entry callback is referenced as a method group. The coroutine has exactly one call.
+        // Refuse overloaded or conditionally compiled definitions since their wiring is ambiguous.
+        private static bool TryFindMethod(Match[] tokens, string name, int expectedOccurrences,
+            string declaration, out int body)
+        {
+            body = -1;
+            int occurrences = 0;
+            int conditionalDepth = 0;
+            for (int index = 0; index + 1 < tokens.Length; index++)
+            {
+                Match token = tokens[index];
+                if (token.Groups["conditional"].Success)
+                {
+                    conditionalDepth += token.Groups["endif"].Success ? -1 : 1;
+                    continue;
+                }
+                if (token.Value != name || tokens[index + 1].Value != "(")
+                    continue;
+
+                occurrences++;
+                if (conditionalDepth == 0 && MatchCode(tokens, index - 2, declaration, out int start))
+                    body = start;
+            }
+            return occurrences == expectedOccurrences && body >= 0;
+        }
+
+        private static bool MatchCode(Match[] source, int start, string template, out int end)
+        {
+            end = start;
+            if (start < 0)
+                return false;
+            foreach (Match token in CodeToken.Matches(template))
+            {
+                if (token.Groups["comment"].Success)
+                    continue;
+                if (end >= source.Length || source[end].Value != token.Value)
+                    return false;
+                end++;
+            }
+
+            return true;
+        }
+
+        // Patterns and the repair are based on the upstream 1.5.0–1.7.0 resolver (ISC).
+        // See THIRD_PARTY_NOTICES.md.
+        private const string CallbackStart = @"static void ResolveURLCallback(VRCUrl url, int resolution, UnityEngine.Object videoPlayer, Action<string> urlResolvedCallback, Action<VideoError> errorCallback)
         {
             int e = SessionState.GetInt(forceVideoErrorKey, -1);
             if (e > -1)
             {
                 errorCallback.Invoke((VideoError)e);
                 return;
-            }
+            }";
 
-            string originalUrl = url.ToString();
-            // Custom player protocols such as rtspt:// are already resolved and must be passed directly to the player.
-            if (!originalUrl.StartsWith(""https://"", StringComparison.OrdinalIgnoreCase))
+        private const string OriginalDirectBypass = @"            if (!url.ToString().StartsWith(""https://""))
             {
-                urlResolvedCallback(originalUrl);
+                urlResolvedCallback(url.ToString());
                 return;
-            }
+            }";
 
-            System.Diagnostics.Process ytdlProcess = new System.Diagnostics.Process();
+        private const string AddedDirectBypass = @"            // Non-HTTPS streams are already resolved and go directly to the player.
+            if (!url.ToString().StartsWith(""https://"", StringComparison.OrdinalIgnoreCase))
+            {
+                urlResolvedCallback(url.ToString());
+                return;
+            }";
+
+        private const string LaunchSetup = @"            System.Diagnostics.Process ytdlProcess = new System.Diagnostics.Process();
             ytdlProcess.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
             ytdlProcess.StartInfo.CreateNoWindow = true;
             ytdlProcess.StartInfo.UseShellExecute = false;
             ytdlProcess.StartInfo.RedirectStandardOutput = true;
             ytdlProcess.StartInfo.RedirectStandardError = true;
             ytdlProcess.StartInfo.FileName = youtubeDLPath;
-            ytdlProcess.StartInfo.Arguments = $""--no-check-certificate --no-cache-dir --rm-cache-dir -f \""mp4[height<=?{resolution}]/best[height<=?{resolution}]\"" --get-url \""{url}\"""";
+            ytdlProcess.StartInfo.Arguments =";
 
-            Debug.Log($""[<color=#9C6994>Video Playback</color>] Attempting to resolve URL '{url}'"");
-
-            ytdlProcess.Start();
+        private const string LaunchAndCall = @"            ytdlProcess.Start();
             runningYTDLProcesses.Add(ytdlProcess);
 
-            ((MonoBehaviour)videoPlayer).StartCoroutine(URLResolveCoroutine(originalUrl, ytdlProcess, urlResolvedCallback, errorCallback));
+            ((MonoBehaviour)videoPlayer).StartCoroutine(URLResolveCoroutine(url.ToString(), ytdlProcess, videoPlayer, urlResolvedCallback, errorCallback));
 
             registeredBehaviours.Add((MonoBehaviour)videoPlayer);
-        }
+        }";
 
-        private const string ErrorText = ""ERROR:"";
+        private const string CoroutineStart = @"static IEnumerator URLResolveCoroutine(string originalUrl, System.Diagnostics.Process ytdlProcess, UnityEngine.Object videoPlayer, Action<string> urlResolvedCallback, Action<VideoError> errorCallback)
+        {";
 
-        static IEnumerator URLResolveCoroutine(string originalUrl, System.Diagnostics.Process ytdlProcess, Action<string> urlResolvedCallback, Action<VideoError> errorCallback)
-        {
+        private const string BrokenCoroutine = @"            // only process https links through YTDL.
+            if (!originalUrl.StartsWith(""https://""))
+            {
+                urlResolvedCallback(originalUrl);
+                yield return null;
+            }
+
             while (!ytdlProcess.HasExited)
                 yield return new WaitForSeconds(0.1f);
 
@@ -168,55 +317,87 @@ namespace Lightbulb.WorldTools
             var stdout = ytdlProcess.StandardOutput;
             // STDERR handles any failure messages
             var stderr = ytdlProcess.StandardError;
-            string ytdlError = null;
-            string lastStderrLine = null;
+            string line = """";
+            bool foundError = false;
+            // check for all possible errors
             while (!stderr.EndOfStream)
             {
-                string line = stderr.ReadLine();
+                line = stderr.ReadLine();
+                // skip empty lines
                 if (string.IsNullOrWhiteSpace(line)) continue;
-
-                lastStderrLine = line;
-                if (line.StartsWith(ErrorText, StringComparison.OrdinalIgnoreCase))
-                    ytdlError = line.Substring(ErrorText.Length).TrimStart();
+                foundError = line.StartsWith(ErrorText);
+                if (foundError) break;
             }
 
-            if (ytdlProcess.ExitCode != 0 || ytdlError != null)
+            if (foundError)
             {
-                string errorMessage = ytdlError ?? lastStderrLine ?? $""YTDL exited with code {ytdlProcess.ExitCode}."";
-                Debug.LogError($""[<color=#9C6994>Video Playback</color>] {errorMessage}"");
+                Debug.LogError($""[<color=#9C6994>Video Playback</color>] {line.Substring(ErrorText.Length)}"");
                 errorCallback(VideoError.PlayerError);
-                yield break;
+                yield return null;
             }
 
-            string resolvedUrl = null;
-            while (!stdout.EndOfStream)
+            while (!foundError && !stdout.EndOfStream)
             {
-                string line = stdout.ReadLine();
+                line = stdout.ReadLine();
                 if (string.IsNullOrWhiteSpace(line)) continue;
-
-                if (line.StartsWith(""https://"", StringComparison.OrdinalIgnoreCase) ||
-                    line.StartsWith(""http://"", StringComparison.OrdinalIgnoreCase))
-                {
-                    resolvedUrl = line;
-                    break;
-                }
+                // only care about the first resolved URL
+                if (line.StartsWith(""https://"")) break;
             }
 
             // Valid URL was found
-            if (resolvedUrl != null)
+            if (!string.IsNullOrWhiteSpace(line))
             {
-                Debug.Log($""[<color=#9C6994>Video Playback</color>] URL '{originalUrl}' resolved to '{resolvedUrl}'"");
-                urlResolvedCallback(resolvedUrl);
+                Debug.Log($""[<color=#9C6994>Video Playback</color>] URL '{originalUrl}' resolved to '{line}'"");
+                urlResolvedCallback(line);
             }
             else
             {
                 // this usually shouldn't be reached but just in case...
-                Debug.LogError($""[<color=#9C6994>Video Playback</color>] Failed to resolve URL '{originalUrl}'. No error detected."");
+                Debug.LogError($""[<color=#9C6994>Video Playback</color>] Failed to resolved URL '{originalUrl}'. No error detected."");
                 errorCallback(VideoError.InvalidURL);
             }
-        }
-    }
-}
-";
+        }";
+
+        private const string RepairedCoroutine = @"            while (!ytdlProcess.HasExited)
+                yield return new WaitForSeconds(0.1f);
+
+            runningYTDLProcesses.Remove(ytdlProcess);
+
+            var stderr = ytdlProcess.StandardError;
+            string resolverError = null;
+            string lastStderrLine = null;
+            while (!stderr.EndOfStream)
+            {
+                string line = stderr.ReadLine().Trim();
+                if (line.Length == 0) continue;
+                lastStderrLine = line;
+                if (line.StartsWith(ErrorText, StringComparison.OrdinalIgnoreCase))
+                    resolverError = line.Substring(ErrorText.Length).TrimStart();
+            }
+
+            if (ytdlProcess.ExitCode != 0 || resolverError != null)
+            {
+                string message = resolverError ?? lastStderrLine ?? $""yt-dlp exited with code {ytdlProcess.ExitCode}."";
+                Debug.LogError($""[<color=#9C6994>Video Playback</color>] {message}"");
+                errorCallback(VideoError.PlayerError);
+                yield break;
+            }
+
+            var stdout = ytdlProcess.StandardOutput;
+            while (!stdout.EndOfStream)
+            {
+                string line = stdout.ReadLine().Trim();
+                if (!Uri.TryCreate(line, UriKind.Absolute, out Uri mediaUrl) || !mediaUrl.IsWellFormedOriginalString() ||
+                    (mediaUrl.Scheme != Uri.UriSchemeHttp && mediaUrl.Scheme != Uri.UriSchemeHttps))
+                    continue;
+
+                Debug.Log($""[<color=#9C6994>Video Playback</color>] URL '{originalUrl}' resolved to '{line}'"");
+                urlResolvedCallback(line);
+                yield break;
+            }
+
+            Debug.LogError($""[<color=#9C6994>Video Playback</color>] Failed to resolve URL '{originalUrl}'. yt-dlp returned no valid HTTP(S) URL."");
+            errorCallback(VideoError.InvalidURL);
+        }";
     }
 }

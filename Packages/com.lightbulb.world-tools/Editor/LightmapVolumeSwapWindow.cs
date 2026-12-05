@@ -23,7 +23,7 @@ namespace Lightbulb.WorldTools
             {
                 scroll = view.scrollPosition;
                 EditorGUILayout.LabelField("Bakery LV3 Swapper", EditorStyles.boldLabel);
-                EditorGUILayout.HelpBox("Scans the active scene, including inactive objects. Targets Mesh Renderers that contribute GI and use Mochie/Standard. Contribute GI stays enabled.", MessageType.Info);
+                EditorGUILayout.HelpBox("Scans the active scene, including inactive objects. Targets Mesh Renderers that contribute GI and use Mochie Standard or a compatible Standard Mobile shader. Contribute GI stays enabled.", MessageType.Info);
                 EditorGUILayout.HelpBox("Rebake after changing Scale in Lightmap in either direction. This tool does not clear or reassign existing lightmaps. Save the scene and materials to preserve your settings and restore record.", MessageType.Info);
                 if (error != null) EditorGUILayout.HelpBox(error, MessageType.Error);
                 if (status != null) EditorGUILayout.HelpBox(status, MessageType.Info);

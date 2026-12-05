@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -16,6 +17,7 @@ namespace Lightbulb.WorldTools.Tests
     // Mochie is an optional integration and is never distributed in the World Tools package.
     public class MochieScenePackerTests
     {
+        private const string MobileShaderName = "Mochie/Standard Mobile";
         private Scene previous;
         private Scene scene;
         private string root;
@@ -56,7 +58,7 @@ namespace Lightbulb.WorldTools.Tests
         private static bool HasChannelApi => AppDomain.CurrentDomain.GetAssemblies()
             .Any(a => a.GetType("Mochie.TexturePacker+Channel") != null);
 
-        private Texture2D Texture(Color? color = null)
+        private Texture2D Texture(Color? color = null, bool srgb = false)
         {
             var image = new Texture2D(16, 16, TextureFormat.RGBA32, false, true);
             image.SetPixels(Enumerable.Repeat(color ?? new Color(0.4f, 0.4f, 0.4f), 256).ToArray());
@@ -66,7 +68,7 @@ namespace Lightbulb.WorldTools.Tests
             Object.DestroyImmediate(image);
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
             var importer = (TextureImporter)AssetImporter.GetAtPath(path);
-            importer.sRGBTexture = false;
+            importer.sRGBTexture = srgb;
             importer.textureCompression = TextureImporterCompression.Uncompressed;
             importer.SaveAndReimport();
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
@@ -74,9 +76,19 @@ namespace Lightbulb.WorldTools.Tests
 
         private Material Material(string shaderName = "Mochie/Standard")
         {
-            var material = new Material(Shader.Find(shaderName));
+            var shader = Shader.Find(shaderName);
+            if (shader == null) Assert.Ignore(shaderName + " is not installed.");
+            var material = new Material(shader);
             AssetDatabase.CreateAsset(material, AssetDatabase.GenerateUniqueAssetPath(root + "/material.mat"));
             new GameObject("Renderer").AddComponent<MeshRenderer>().sharedMaterial = material;
+            return material;
+        }
+
+        private Material MobileMaterial()
+        {
+            Material material = Material(MobileShaderName);
+            if (!material.HasProperty("_SpecTint"))
+                Assert.Ignore("Install the Mochie 2.0 Standard Mobile shader.");
             return material;
         }
 
@@ -251,7 +263,8 @@ namespace Lightbulb.WorldTools.Tests
         public void MatchingInputsShareOneOutputAndPreserveIndependentAreaLitAndRuntimeStrengths(bool detail)
         {
             Material a = Material();
-            Material b = Material(detail ? "Mochie/Standard" : "Mochie/Standard Lite");
+            var lite = Shader.Find("Mochie/Standard Lite");
+            Material b = detail ? Material() : lite != null ? Material(lite.name) : MobileMaterial();
             string prefix = detail ? "_Detail" : "_";
             Texture2D source = Texture();
             Texture2D occlusion = Texture();
@@ -417,6 +430,155 @@ namespace Lightbulb.WorldTools.Tests
             Assert.That(RawPixel(result.Outputs.Single())[channelIndex], Is.EqualTo(1).Within(.01f));
             foreach (string channel in new[] { "Metallic", "Roughness", "Occlusion" })
                 Assert.That(material.GetFloat("_Packed" + channel + "Strength"), Is.EqualTo(.37f));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MobilePacksOrCleansPrimaryRgbAndRetainsHeightAndDetail(bool alreadyPacked)
+        {
+            Material material = MobileMaterial();
+            var source = new Color(.18f, .42f, .76f, .23f);
+            var occlusion = Texture(source);
+            var roughness = Texture(new Color(.13f, .65f, .27f, .9f));
+            var metallic = Texture(new Color(.32f, .83f, .37f, .8f));
+            var height = Texture();
+            var detailMaps = new[] { "_DetailOcclusionMap", "_DetailRoughnessMap", "_DetailMetallicMap", "_DetailPackedMap" };
+            foreach (string property in detailMaps) material.SetTexture(property, height);
+            material.SetInt("_DetailWorkflow", 1);
+            material.SetTexture("_HeightMap", height);
+            material.SetInt("_PackedHeight", 1);
+            material.SetInt("_HeightChannel", 0);
+            material.SetTexture("_OcclusionMap", occlusion);
+            Assert.That(MochieScenePacker.Collect(scene, true).Entries, Is.Empty, "Height does not add an eligible primary source.");
+            material.SetTexture("_RoughnessMap", roughness);
+            material.SetTexture("_MetallicMap", metallic);
+            if (alreadyPacked)
+            {
+                material.SetTexture("_PackedMap", occlusion);
+                material.SetInt("_PrimaryWorkflow", 1);
+                material.EnableKeyword("_WORKFLOW_PACKED_ON");
+            }
+
+            string before = EditorJsonUtility.ToJson(material);
+            var preview = MochieScenePacker.Collect(scene, true);
+            var entry = preview.Entries.Single();
+            Assert.That(entry.Primary, Is.EqualTo(!alreadyPacked));
+            Assert.That(entry.CleanupPrimary, Is.EqualTo(alreadyPacked));
+            Assert.That(entry.Detail || entry.CleanupDetail, Is.False);
+            var result = MochieScenePacker.Apply(preview, new MochieScenePacker.Adapter());
+            Assert.That(result.Errors, Is.Empty);
+            if (alreadyPacked)
+            {
+                Assert.That(result.Outputs, Is.Empty);
+                Assert.That(material.GetTexture("_PackedMap"), Is.SameAs(occlusion));
+            }
+            else
+            {
+                string output = result.Outputs.Single();
+                Color packed = RawPixel(output);
+                Assert.That(packed.r, Is.EqualTo(.42f).Within(.01f));
+                Assert.That(packed.g, Is.EqualTo(.65f).Within(.01f));
+                Assert.That(packed.b, Is.EqualTo(.83f).Within(.01f));
+                Assert.That(packed.a, Is.EqualTo(1).Within(.01f));
+                Assert.That(((TextureImporter)AssetImporter.GetAtPath(output)).alphaSource, Is.EqualTo(TextureImporterAlphaSource.None));
+            }
+            Assert.That(result.ClearedReferences, Is.EqualTo(3));
+            Assert.That(material.GetInt("_PrimaryWorkflow"), Is.EqualTo(1));
+            Assert.That(material.IsKeywordEnabled("_WORKFLOW_PACKED_ON"), Is.True);
+            Assert.That(material.GetTexture("_HeightMap"), Is.SameAs(height));
+            Assert.That(material.GetInt("_PackedHeight"), Is.EqualTo(1));
+            Assert.That(material.GetInt("_HeightChannel"), Is.Zero);
+            Assert.That(material.GetInt("_DetailWorkflow"), Is.EqualTo(1));
+            foreach (string property in detailMaps) Assert.That(material.GetTexture(property), Is.SameAs(height));
+            Assert.That(MochieScenePacker.Collect(scene, true).Entries, Is.Empty);
+            Undo.PerformUndo();
+            Assert.That(EditorJsonUtility.ToJson(material), Is.EqualTo(before));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LinearFixFollowsMobilePrimaryWarningSlots(bool packed)
+        {
+            Material material = MobileMaterial();
+            Texture2D active = Texture(srgb: true);
+            Texture2D ignored = Texture(srgb: true);
+            material.SetTexture("_PackedMap", packed ? active : ignored);
+            material.SetTexture("_MetallicMap", packed ? ignored : active);
+            material.SetTexture("_HeightMap", ignored);
+            material.SetTexture("_DetailRoughnessMap", ignored);
+            material.SetInt("_PrimaryWorkflow", packed ? 1 : 0);
+
+            var candidate = FixMochieLinearTextures.Collect(scene).Single();
+            Assert.That(candidate.Texture, Is.SameAs(active));
+            Assert.That(candidate.Uses.Single(), Does.EndWith(packed ? "_PackedMap" : "_MetallicMap"));
+        }
+
+        [TestCase("Mochie/Standard", false, false)]
+        [TestCase("Mochie/Standard", true, true)]
+        [TestCase(MobileShaderName, false, false)]
+        [TestCase(MobileShaderName, true, false)]
+        public void SpecularWorkflowWarnsForItsDataMapsAndKeepsPrimaryWorkflow(string shaderName, bool specularAlpha, bool triplanar)
+        {
+            Material material = shaderName == MobileShaderName ? MobileMaterial() : Material(shaderName);
+            if (!material.HasProperty("_SmoothnessSource")) Assert.Ignore("The installed shader has no Specular workflow.");
+            material.SetInt("_PrimaryWorkflow", 2);
+            material.SetInt("_SmoothnessSource", specularAlpha ? 1 : 0);
+            material.SetInt("_PrimarySampleMode", triplanar ? 3 : 0);
+            material.SetTexture("_RoughnessMap", Texture(srgb: true));
+            material.SetTexture("_OcclusionMap", Texture(srgb: true));
+            material.SetTexture("_HeightMap", Texture(srgb: true));
+            material.SetTexture("_SpecGlossMap", Texture(srgb: true));
+            material.SetTexture("_PackedMap", Texture(srgb: true));
+            material.SetTexture("_DetailMetallicMap", Texture(srgb: true));
+            material.SetTexture("_MetallicMap", Texture(srgb: true));
+
+            var candidates = FixMochieLinearTextures.Collect(scene).Select(x => x.Texture).ToArray();
+            var expected = new List<Texture> { material.GetTexture("_OcclusionMap") };
+            if (!specularAlpha) expected.Add(material.GetTexture("_RoughnessMap"));
+            if (shaderName != MobileShaderName && !triplanar) expected.Add(material.GetTexture("_HeightMap"));
+            if (shaderName != MobileShaderName && !material.HasProperty("_SpecTint"))
+                expected.Add(material.GetTexture("_DetailMetallicMap"));
+            Assert.That(candidates, Is.EquivalentTo(expected));
+            Assert.That(MochieScenePacker.Collect(scene, true).Entries, Is.Empty);
+            Assert.That(material.GetInt("_PrimaryWorkflow"), Is.EqualTo(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RewriteSpecularDetailPackingKeepsMetallicReferenceAndPreservesWetnessInput(bool wetness)
+        {
+            Material material = Material();
+            if (!material.HasProperty("_SpecTint")) Assert.Ignore("Install the Mochie 2.0 Standard shader.");
+            material.SetInt("_PrimaryWorkflow", 2);
+            material.EnableKeyword("_WORKFLOW_SPECULAR_ON");
+            var metallic = Texture(new Color(.65f, .37f, .82f));
+            material.SetTexture("_DetailMetallicMap", metallic);
+            material.SetFloat("_DetailMetallicStrength", .31f);
+            material.SetTexture("_DetailRoughnessMap", Texture());
+            if (wetness)
+            {
+                material.SetInt("_WetnessToggle", 1);
+                material.SetTexture("_WetnessMap", Texture());
+            }
+            else
+            {
+                Assert.That(MochieScenePacker.Collect(scene, true).Entries, Is.Empty);
+                material.SetTexture("_DetailOcclusionMap", Texture());
+            }
+
+            var preview = MochieScenePacker.Collect(scene, true);
+            var entry = preview.Entries.Single();
+            Assert.That(entry.Primary, Is.False);
+            Assert.That(entry.Detail, Is.True);
+            var result = MochieScenePacker.Apply(preview, new MochieScenePacker.Adapter());
+            Assert.That(result.Errors, Is.Empty);
+            Assert.That(result.ClearedReferences, Is.EqualTo(wetness ? 1 : 2));
+            Assert.That(RawPixel(result.Outputs.Single()).b, Is.EqualTo(.65f).Within(.01f));
+            Assert.That(material.GetTexture("_DetailMetallicMap"), Is.SameAs(metallic));
+            Assert.That(material.GetFloat("_DetailMetallicStrength"), Is.EqualTo(.31f));
+            Assert.That(material.GetInt("_PrimaryWorkflow"), Is.EqualTo(2));
+            Assert.That(material.IsKeywordEnabled("_WORKFLOW_SPECULAR_ON"), Is.True);
+            Assert.That(MochieScenePacker.Collect(scene, true).Entries, Is.Empty);
         }
 
         private Material Packed(Texture2D texture, bool detail = false)

@@ -48,13 +48,13 @@ namespace Lightbulb.WorldTools
 
             if (candidates.Count == 0)
             {
-                Debug.Log(LogPrefix + "No editable Mochie Standard / Standard Lite textures need the linear fix in the active scene.");
+                Debug.Log(LogPrefix + "No editable Mochie Standard, Standard Lite, or Standard Mobile textures need the linear fix in the active scene.");
                 return;
             }
 
             if (!EditorUtility.DisplayDialog("Fix Mochie Linear Textures",
                 $"Set {candidates.Count} unique texture(s) used in '{scene.name}' to linear and reimport them?\n\n" +
-                "Only Mochie Standard and Standard Lite warning slots are scanned. Shared textures change everywhere they are used.\n\n" +
+                "Scans Mochie Standard, Standard Lite, and Standard Mobile texture slots that show an sRGB warning. Shared textures change everywhere they are used.\n\n" +
                 "The Console lists the textures. Original .meta files will be backed up; this operation does not use Unity Undo.",
                 "Fix Textures", "Cancel"))
                 return;
@@ -109,33 +109,37 @@ namespace Lightbulb.WorldTools
             return candidates.Values.OrderBy(candidate => candidate.Path, StringComparer.Ordinal).ToList();
         }
 
-        // Matches StandardEditor v2.13's sRGBWarning calls, independently of foldout UI state.
-        // Lite has the detail properties but DoDetailTexturesLite does not expose these warnings.
+        // Follow StandardEditor's sRGB warnings regardless of whether its foldouts are open.
         internal static IEnumerable<string> WarningSlots(Material material)
         {
-            if (material == null || material.shader == null) yield break;
-            string shaderName = material.shader.name;
-            if (shaderName != "Mochie/Standard" && shaderName != "Mochie/Standard Lite") yield break;
+            if (!MochieScenePacker.Supports(material)) yield break;
             if (!material.HasProperty("_PrimaryWorkflow") || !material.HasProperty("_PrimarySampleMode"))
             {
                 Debug.LogWarning(LogPrefix + "Unsupported Mochie property layout: " + material.name, material);
                 yield break;
             }
 
-            if (material.GetFloat("_PrimaryWorkflow") == 0)
+            float primary = material.GetFloat("_PrimaryWorkflow");
+            bool showsHeight = MochieScenePacker.SupportsPrimaryHeight(material) && material.GetFloat("_PrimarySampleMode") != 3;
+            if (primary == 0)
             {
                 yield return "_MetallicMap";
                 yield return "_RoughnessMap";
                 yield return "_OcclusionMap";
-                if (material.GetFloat("_PrimarySampleMode") != 3)
-                    yield return "_HeightMap";
+                if (showsHeight) yield return "_HeightMap";
             }
-            else
+            else if (primary == 1)
             {
                 yield return "_PackedMap";
             }
+            else if (primary == 2 && material.HasProperty("_SmoothnessSource"))
+            {
+                if (material.GetFloat("_SmoothnessSource") == 0) yield return "_RoughnessMap";
+                yield return "_OcclusionMap";
+                if (showsHeight) yield return "_HeightMap";
+            }
 
-            if (shaderName != "Mochie/Standard") yield break;
+            if (!MochieScenePacker.SupportsDetail(material)) yield break;
             if (!material.HasProperty("_DetailWorkflow"))
             {
                 Debug.LogWarning(LogPrefix + "Unsupported Mochie detail property layout: " + material.name, material);
@@ -143,7 +147,7 @@ namespace Lightbulb.WorldTools
             }
             if (material.GetFloat("_DetailWorkflow") == 0)
             {
-                yield return "_DetailMetallicMap";
+                if (MochieScenePacker.ShowsDetailMetallic(material)) yield return "_DetailMetallicMap";
                 yield return "_DetailRoughnessMap";
                 yield return "_DetailOcclusionMap";
             }
